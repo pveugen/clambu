@@ -93,6 +93,27 @@ final class BaseTests: XCTestCase {
         XCTAssertTrue(problems[0].hasPrefix("pinned box prints its base in the air"))
     }
 
+    func testArcRingsCountTheirLength() {
+        // a first layer of closed concentric rings, written as G2 and G3 arcs that end where they start, then a
+        // straight-line layer of the same area above it: the base is on the plate
+        var out = ["; nozzle_diameter = 0.4", "; CHANGE_LAYER", "; Z_HEIGHT: 0.2"]
+        for r in stride(from: 1.0, through: 30.0, by: 0.4) {
+            out += ["G0 X\(r) Y0", "G\(Int(r * 10) % 2 == 0 ? 2 : 3) X\(r) Y0 I\(-r) J0 E1"]
+        }
+        out += ["; CHANGE_LAYER", "; Z_HEIGHT: 0.28", "G0 X0 Y0", "G1 X7000 Y0 E1"]
+        XCTAssertEqual(floatingBases(out.joined(separator: "\n")), [])
+        let ring = objectBases(out.joined(separator: "\n"))[unlabeled]![0].area
+        var expected = 0.0
+        for r in stride(from: 1.0, through: 30.0, by: 0.4) { expected += 2 * Double.pi * r * 0.4 }
+        XCTAssertEqual(ring, expected, accuracy: 1)
+    }
+
+    func testArcLength() {
+        XCTAssertEqual(arcLength(1, 0, 0, 1, -1, 0, 1), .pi / 2, accuracy: 1e-9)       // G3, a quarter counterclockwise
+        XCTAssertEqual(arcLength(1, 0, 0, 1, -1, 0, -1), 3 * .pi / 2, accuracy: 1e-9)  // G2, the long way round
+        XCTAssertEqual(arcLength(1, 0, 1, 0, -1, 0, -1), 2 * .pi, accuracy: 1e-9)      // a closed ring
+    }
+
     func testOnlyLooksAtTheBottom() {
         XCTAssertEqual(floatingBases(layers(Array(repeating: 10, count: 40) + [3000])), [])
     }

@@ -38,18 +38,23 @@ public func objectBases(_ text: String, depth: Double = 2) -> [Int: [BaseLayer]]
         if line.hasPrefix("G90") { relative = false; continue }
         if line.hasPrefix("G91") { relative = true; continue }
         guard line.hasPrefix("G0 ") || line.hasPrefix("G1 ") || line.hasPrefix("G2 ") || line.hasPrefix("G3 ") else { continue }
-        var nx = relative ? 0.0 : x, ny = relative ? 0.0 : y, e = 0.0
+        var nx = relative ? 0.0 : x, ny = relative ? 0.0 : y, e = 0.0, i = 0.0, j = 0.0
         for word in (line.split(separator: ";", maxSplits: 1).first ?? line).split(separator: " ") {
             guard let v = Double(word.dropFirst()) else { continue }
             switch word.first {
             case "X": nx = v
             case "Y": ny = v
             case "E": e = v
+            case "I": i = v
+            case "J": j = v
             default: break
             }
         }
         if relative { nx += x; ny += y }
-        if e > 0, firstZ != nil { path[object ?? unlabeled, default: 0] += hypot(nx - x, ny - y) }
+        if e > 0, firstZ != nil {
+            let arc = line.hasPrefix("G2 ") ? -1.0 : line.hasPrefix("G3 ") ? 1.0 : 0.0
+            path[object ?? unlabeled, default: 0] += arc == 0 ? hypot(nx - x, ny - y) : arcLength(x, y, nx, ny, i, j, arc)
+        }
         x = nx; y = ny
     }
     close()
@@ -58,6 +63,16 @@ public func objectBases(_ text: String, depth: Double = 2) -> [Int: [BaseLayer]]
 }
 
 public let unlabeled = -1
+
+/// The length of a G2 (direction -1, clockwise) or G3 (+1) move from (x, y) to (nx, ny) round the center (x + i, y + j).
+/// Slicers write concentric rings as arcs, and a closed ring ends where it starts: its chord is zero.
+func arcLength(_ x: Double, _ y: Double, _ nx: Double, _ ny: Double, _ i: Double, _ j: Double, _ direction: Double) -> Double {
+    let cx = x + i, cy = y + j
+    let r = hypot(i, j)
+    var sweep = direction * (atan2(ny - cy, nx - cx) - atan2(y - cy, x - cx))
+    while sweep <= 1e-9 { sweep += 2 * .pi }
+    return r * sweep
+}
 
 func objectName(_ id: Int, _ names: [Int: String]) -> String {
     if id == unlabeled { return "the model" }
