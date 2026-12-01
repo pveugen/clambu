@@ -185,6 +185,53 @@ public enum HUD {
         return file.flatMap(worthShowing)
     }
 
+    /// Who started the last print from this Mac: the Claude Code session, if any, and the job.
+    public struct Owner: Codable, Sendable, Equatable {
+        public var session: String
+        public var job: String
+        public var started: Date
+        public init(session: String, job: String, started: Date = Date()) {
+            self.session = session; self.job = job; self.started = started
+        }
+    }
+
+    static var ownerPath: String { Paths.cache + "/owner.json" }
+
+    /// Remember which Claude Code session started this print, so only its status line shows it.
+    /// A print started outside Claude Code belongs to no session.
+    public static func claim(job: String, session: String? = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ID"]) {
+        guard let session, !session.isEmpty else {
+            try? FileManager.default.removeItem(atPath: ownerPath)
+            return
+        }
+        try? FileManager.default.createDirectory(atPath: Paths.cache, withIntermediateDirectories: true)
+        guard let d = try? JSON.encoder(pretty: false).encode(Owner(session: session, job: job)) else { return }
+        try? d.write(to: URL(fileURLWithPath: ownerPath), options: .atomic)
+    }
+
+    public static func owner() -> Owner? {
+        guard let d = FileManager.default.contents(atPath: ownerPath) else { return nil }
+        return try? JSON.decoder().decode(Owner.self, from: d)
+    }
+
+    /// A Claude Code status line shows the print only in the session that started it.
+    public static func belongs(_ f: File, to session: String, owner: Owner?) -> Bool {
+        guard let owner else { return false }
+        return owner.session == session && owner.job == f.state.job
+    }
+
+    /// The session id Claude Code passes to its status line command as JSON on stdin.
+    /// tmux and plain terminals pass nothing, and then every print shows.
+    public static func statusLineSession(wait: Int32 = 300) -> String? {
+        guard isatty(0) == 0 else { return nil }
+        var p = pollfd(fd: 0, events: Int16(POLLIN), revents: 0)
+        guard poll(&p, 1, wait) > 0 else { return nil }
+        let d = FileHandle.standardInput.readDataToEndOfFile()
+        guard let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let id = obj["session_id"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
     static func worthShowing(_ f: File) -> File? {
         switch f.state.state {
         case "FINISH", "FAILED": return f

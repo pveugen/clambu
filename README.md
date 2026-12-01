@@ -164,6 +164,8 @@ And in `~/.claude/settings.json`:
 
 On a single Mac, leave out `--from`.
 
+In Claude Code, the line shows only in the session that started the print with `clambu send` or `clambu print`. Other sessions, and prints started outside Claude Code, stay quiet there. tmux shows every print.
+
 On the Mac that prints, `--follow` starts a quiet `clambu watch` in the background when nothing follows the printer, so the line also shows prints started from the printer or Bambu Handy.
 
 ## Scripts and AI agents

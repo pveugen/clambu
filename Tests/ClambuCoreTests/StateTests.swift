@@ -126,6 +126,15 @@ final class HUDTests: XCTestCase {
         XCTAssertNotNil(HUD.worthShowing(file(["gcode_state": "FINISH", "subtask_name": "x"])))
     }
 
+    func testOnlyTheSessionThatStartedThePrintSeesIt() {
+        let f = file(running)
+        let owner = HUD.Owner(session: "abc", job: "phone_stand")
+        XCTAssertTrue(HUD.belongs(f, to: "abc", owner: owner))
+        XCTAssertFalse(HUD.belongs(f, to: "other", owner: owner))
+        XCTAssertFalse(HUD.belongs(f, to: "abc", owner: HUD.Owner(session: "abc", job: "older_job")))
+        XCTAssertFalse(HUD.belongs(f, to: "abc", owner: nil))
+    }
+
     func testTabProgress() {
         let s = PrinterState(Report(running))
         XCTAssertEqual(HUD.tabProgress(s, inTmux: false), "\u{1B}]9;4;1;62\u{07}")

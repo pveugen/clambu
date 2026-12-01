@@ -110,6 +110,9 @@ struct HUDCmd: AsyncParsableCommand {
         } else if follow && f == nil {
             HUD.startFollower(printer: printer.printer)
         }
+        if let session = HUD.statusLineSession(), let shown = f, !HUD.belongs(shown, to: session, owner: HUD.owner()) {
+            f = nil
+        }
         if out.json {
             if let f { print(JSON.string(f, pretty: false)) } else { print("{}") }
             return

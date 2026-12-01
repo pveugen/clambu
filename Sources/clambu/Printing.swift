@@ -54,6 +54,7 @@ func sendFile(_ file: String, plate: Int, _ o: SendOptions, _ cfg: PrinterConfig
 
     try upload(cfg, path, as: name)
     try await start(printer, name: name, job: job, plate: plate, gcode: gcode, o)
+    HUD.claim(job: job)
     Output.context["started"] = true
     say("4. Started; following the heat-up until layer 1")
     guard try await watchToLayer1(printer, info, minutes: o.watchMinutes) else {
