@@ -81,7 +81,8 @@ func fileCheck(_ path: String, plate: Int) throws -> (String, CheckInfo) {
     return (c.gcode, c.info)
 }
 
-func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throws {
+/// Reads the printer's status and refuses when it's busy or has a different nozzle than the file.
+func idlePrinter(_ printer: Printer, _ info: CheckInfo) async throws -> (report: Report, state: String, nozzle: String) {
     let r = try await printer.status()
     guard let state = r.state else { throw Stop("no status from the printer", .unreachable) }
     Output.context["printer"] = JSON.object(PrinterState(r))
@@ -90,6 +91,11 @@ func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throw
     if let a = Double(nozzle), let b = Double(info.nozzleDiameter), a != b {
         throw Stop("printer has a \(nozzle)mm nozzle, the file is sliced for \(info.nozzleDiameter)mm")
     }
+    return (r, state, nozzle)
+}
+
+func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throws {
+    let (r, state, nozzle) = try await idlePrinter(printer, info)
     let label = slot.map { "AMS slot \($0)" } ?? "external spool"
     let loaded = r.spool(slot: slot).uppercased()
     if loaded.isEmpty { throw Stop("the printer has no material set for the \(label). Set it on the printer screen first.") }
