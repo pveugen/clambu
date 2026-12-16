@@ -44,12 +44,35 @@ struct Check: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Self-check a sliced .3mf.")
     @Argument var file: String
     @Option var plate = 1
+    @Option(help: "Multicolour dry run: show the AMS mapping for this file, e.g. 1,3. Sends nothing and doesn't contact the printer.")
+    var amsMap: String?
     @OptionGroup var out: JSONFlag
     func run() async throws {
+        try checkAMSOptions(slot: nil, mapText: amsMap)
         let c = try checkFile(file, plate: plate)
         if !out.json { printCheck(c.info, c.problems, warnings: c.warnings) }
-        try Output.done(["file": file, "plate": plate, "info": JSON.object(c.info), "problems": c.problems, "warnings": c.warnings],
-                        ok: c.problems.isEmpty)
+        var fields: [String: Any] = ["file": file, "plate": plate, "info": JSON.object(c.info), "problems": c.problems, "warnings": c.warnings]
+        let filaments = readFileFilaments(file, gcode: c.gcode, plate: plate)
+        fields["filaments"] = filaments.map { JSON.object($0) }
+        if !out.json && filaments.count > 1 {
+            say("  filaments in the file:")
+            for f in filaments {
+                say("    filament \(f.index): \(f.type) \(f.colour)\(f.used ? "" : " (not used on this plate)")")
+            }
+        }
+        if let text = amsMap {
+            let map = try parseAMSMap(text, filaments: filaments)
+            fields["ams_mapping"] = amsMappingArray(map)
+            fields["use_ams"] = true
+            if !out.json {
+                say("  AMS mapping (dry run, nothing sent):")
+                for line in describeMapping(filaments, map) { say("    \(line)") }
+                say("    would send use_ams: true, ams_mapping: \(amsMappingArray(map))")
+            }
+        } else if isMulticolour(filaments) && !out.json {
+            say("  multicolour file: send it with --ams-map, e.g. \(exampleMap(filaments)), or let clambu match the loaded slots")
+        }
+        try Output.done(fields, ok: c.problems.isEmpty)
     }
 }
 

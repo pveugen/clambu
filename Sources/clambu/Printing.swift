@@ -28,7 +28,7 @@ struct Send: AsyncParsableCommand {
 
 func sendFile(_ file: String, plate: Int, _ o: SendOptions, _ cfg: PrinterConfig) async throws {
     let path = URL(fileURLWithPath: file).standardizedFileURL.path
-    if let slot = o.amsSlot, !(1...4).contains(slot) { throw Stop("--ams-slot must be 1-4", .usage) }
+    try checkAMSOptions(slot: o.amsSlot, mapText: o.amsMap)
     if Output.json && o.follow { throw Stop("--follow doesn't mix with --json; follow with: clambu events --json", .usage) }
     Output.context["file"] = path
 
@@ -37,12 +37,19 @@ func sendFile(_ file: String, plate: Int, _ o: SendOptions, _ cfg: PrinterConfig
     if info.printer != cfg.machine.printerModel {
         throw Stop("the file is sliced for the \(info.printer), but \(cfg.name) is a \(cfg.machine.printerModel)")
     }
+    let filaments = readFileFilaments(path, gcode: gcode, plate: plate)
+    let plan = try amsPlan(filaments, slot: o.amsSlot, mapText: o.amsMap)
 
     say("2. Printer check")
     let printer = Printer(cfg)
     try await printer.connect()
     defer { printer.close() }
-    try await printerCheck(printer, info, slot: o.amsSlot)
+    var amsMap: [Int?]? = nil
+    switch plan {
+    case .spool(let slot): try await printerCheck(printer, info, slot: slot)
+    case .mapped(let map): amsMap = try await multiColourCheck(printer, filaments: filaments, info: info, map: map)
+    case .match: amsMap = try await multiColourCheck(printer, filaments: filaments, info: info, map: nil)
+    }
     try await checkPlate(cfg, skip: o.plateIsClear)
 
     let name = uploadName(path)
@@ -53,7 +60,7 @@ func sendFile(_ file: String, plate: Int, _ o: SendOptions, _ cfg: PrinterConfig
     try confirm("Start this print?", o.yes)
 
     try upload(cfg, path, as: name)
-    try await start(printer, name: name, job: job, plate: plate, gcode: gcode, o)
+    try await start(printer, name: name, job: job, plate: plate, gcode: gcode, o, amsMap: amsMap)
     HUD.claim(job: job)
     Output.context["started"] = true
     say("4. Started; following the heat-up until layer 1")
@@ -81,7 +88,8 @@ func fileCheck(_ path: String, plate: Int) throws -> (String, CheckInfo) {
     return (c.gcode, c.info)
 }
 
-func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throws {
+/// Reads the printer's status and refuses when it's busy or has a different nozzle than the file.
+func idlePrinter(_ printer: Printer, _ info: CheckInfo) async throws -> (report: Report, state: String, nozzle: String) {
     let r = try await printer.status()
     guard let state = r.state else { throw Stop("no status from the printer", .unreachable) }
     Output.context["printer"] = JSON.object(PrinterState(r))
@@ -90,6 +98,11 @@ func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throw
     if let a = Double(nozzle), let b = Double(info.nozzleDiameter), a != b {
         throw Stop("printer has a \(nozzle)mm nozzle, the file is sliced for \(info.nozzleDiameter)mm")
     }
+    return (r, state, nozzle)
+}
+
+func printerCheck(_ printer: Printer, _ info: CheckInfo, slot: Int?) async throws {
+    let (r, state, nozzle) = try await idlePrinter(printer, info)
     let label = slot.map { "AMS slot \($0)" } ?? "external spool"
     let loaded = r.spool(slot: slot).uppercased()
     if loaded.isEmpty { throw Stop("the printer has no material set for the \(label). Set it on the printer screen first.") }
@@ -132,7 +145,52 @@ func uploadName(_ path: String) -> String {
     return (base.hasSuffix(".gcode") ? base : base + ".gcode") + ".3mf"
 }
 
-func start(_ printer: Printer, name: String, job: String, plate: Int, gcode: String, _ o: SendOptions) async throws {
+/// Checks a file's filaments against the AMS: takes the given map, or matches by type and colour when there is none,
+/// and checks that every used filament's slot holds that filament's type. Returns one slot per filament (nil = unused).
+func multiColourCheck(_ printer: Printer, filaments: [FileFilament], info: CheckInfo, map given: [Int?]?) async throws -> [Int?] {
+    let (r, state, _) = try await idlePrinter(printer, info)
+    let trays = r.trays
+    if trays.isEmpty { throw Stop("the printer reports no AMS; printing from AMS slots needs an AMS") }
+    say("  \(filaments.count) filaments in the file, \(filaments.filter { $0.used }.count) used on this plate:")
+    for f in filaments { say("    filament \(f.index): \(f.type) \(f.colour)\(f.used ? "" : " (not used on this plate)")") }
+
+    let map: [Int?]
+    if let given {
+        map = given
+    } else {
+        switch autoMatch(filaments, trays: trays) {
+        case .mapped(let m): map = m; say("  no --ams-map given; matched filaments to the loaded slots by type and colour")
+        case .ambiguous(let why): throw Stop("can't match the filaments to the AMS slots: \(why)", .usage)
+        }
+    }
+    var problems: [String] = []
+    for f in filaments where f.used {
+        guard let slot = map[f.index - 1] else { continue }
+        guard let tray = trays.first(where: { $0.slot == slot }) else {
+            problems.append("the printer reports no AMS slot \(slot) for filament \(f.index)"); continue
+        }
+        if tray.type.isEmpty {
+            problems.append("AMS slot \(slot) has no material set (filament \(f.index) is \(f.type)). Set it on the printer screen first.")
+        } else if tray.type.uppercased() != f.type.uppercased() {
+            problems.append("AMS slot \(slot) is \(tray.type), but filament \(f.index) is sliced for \(f.type)")
+        }
+    }
+    for line in describeMapping(filaments, map) { say("    \(line)") }
+    for f in filaments where f.used {
+        if let slot = map[f.index - 1], let tray = trays.first(where: { $0.slot == slot }),
+           !f.colour.isEmpty, !tray.colour.isEmpty, normalizeColour(tray.colour) != normalizeColour(f.colour) {
+            say("  note: AMS slot \(slot) is #\(normalizeColour(tray.colour)), filament \(f.index) in the file is \(f.colour)")
+        }
+    }
+    Output.context["ams_mapping"] = amsMappingArray(map)
+    if !problems.isEmpty { throw Stop(problems.joined(separator: "; ")) }
+    for h in r.hms { say("  health message on the printer: \(h)") }
+    say("  idle (\(state)), AMS slots match")
+    return map
+}
+
+func start(_ printer: Printer, name: String, job: String, plate: Int, gcode: String, _ o: SendOptions, amsMap: [Int?]? = nil) async throws {
+    let ams = amsStartFields(slot: o.amsSlot, map: amsMap)
     try await printer.publish(["print": [
         "sequence_id": "0", "command": "project_file", "param": "Metadata/plate_\(plate).gcode",
         "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
@@ -141,7 +199,7 @@ func start(_ printer: Printer, name: String, job: String, plate: Int, gcode: Str
         "md5": md5(Data(gcode.utf8)),
         "timelapse": false, "bed_type": "auto", "bed_leveling": true,
         "flow_cali": false, "vibration_cali": true, "layer_inspect": false,
-        "use_ams": o.amsSlot != nil, "ams_mapping": o.amsSlot.map { [$0 - 1] } ?? [],
+        "use_ams": ams.useAMS, "ams_mapping": ams.mapping,
     ] as [String: Any]])
 }
 

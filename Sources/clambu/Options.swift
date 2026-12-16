@@ -24,7 +24,9 @@ struct SliceOptions: ParsableArguments {
 }
 
 struct SendOptions: ParsableArguments {
-    @Option(help: "AMS slot 1-4; leave out for the external spool.") var amsSlot: Int?
+    @Option(help: "AMS slot 1-4 for a plate that prints one filament; leave out for the external spool.") var amsSlot: Int?
+    @Option(help: "Multicolour: AMS slot for each filament in the file, e.g. 1,3 (filament 1 to slot 1, filament 2 to slot 3). Use - for a filament the plate doesn't use; slots 5-8 are on a second AMS. Without it, a multicolour file is matched to the loaded slots by type and colour.")
+    var amsMap: String?
     @Option(help: "How the printer finds the file: sdcard or ftp.") var urlScheme = "sdcard"
     @Option(help: "Minutes to wait for layer 1.") var watchMinutes = 15
     @Flag(help: "Skip the layer 1 photo.") var noSnap = false

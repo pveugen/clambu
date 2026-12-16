@@ -91,8 +91,45 @@ func first(_ v: String?) -> String {
         .trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
 }
 
-func num(_ v: String?, _ fallback: Int) -> Int {
-    Double(first(v)).map { Int($0) } ?? fallback
+func num(_ v: String?, _ fallback: Int, at i: Int = 0) -> Int {
+    Double(item(v, i)).map { Int($0) } ?? fallback
+}
+
+/// Entry i of a per-filament setting. Numbers are listed as `220,230`, names as `PLA;PETG` or `"A";"B"`.
+/// A setting with a single entry applies to every filament.
+func item(_ v: String?, _ i: Int) -> String {
+    guard let v else { return "" }
+    var parts = splitOutsideQuotes(v, ";")
+    if parts.count == 1 { parts = splitOutsideQuotes(v, ",") }
+    let part = parts.count == 1 ? parts[0] : (parts.indices.contains(i) ? parts[i] : "")
+    return part.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+}
+
+/// Splits on a separator outside double quotes, so `"PLA, red"` stays one name.
+func splitOutsideQuotes(_ v: String, _ sep: Character) -> [String] {
+    var parts = [""], quoted = false
+    for c in v {
+        if c == "\"" { quoted.toggle() }
+        if c == sep && !quoted { parts.append("") } else { parts[parts.count - 1].append(c) }
+    }
+    return parts
+}
+
+/// The filament (0-based) loaded for layer 1: the last `M620 S<n>A` or `T<n>` before it, 0 if there is none.
+/// T1000 and up are tool moves, not filaments, and 255 means unload.
+func startFilament(_ lines: [Substring]) -> Int {
+    var f = 0
+    for line in lines {
+        var n: Int?
+        if line.hasPrefix("M620 S") {
+            let rest = line.dropFirst(6)
+            if rest.drop(while: { $0.isNumber }).hasPrefix("A") { n = Int(rest.prefix { $0.isNumber }) }
+        } else if line.hasPrefix("T") {
+            n = Int(line.dropFirst())
+        }
+        if let n, (0..<255).contains(n) { f = n }
+    }
+    return f
 }
 
 func temps(_ lines: [Substring], _ commands: [String]) -> [Int] {
@@ -131,14 +168,16 @@ public func checkGCode(_ text: String, names: [Int: String] = [:]) -> (CheckInfo
         } ?? ""
     }
     let noz = temps(pre, ["M104", "M109"]), bed = temps(pre, ["M140", "M190"])
-    let ftype = first(s["filament_type"])
-    let wantNoz = num(s["nozzle_temperature_initial_layer"], 0)
-    let lo = num(s["nozzle_temperature_range_low"], 0), hi = num(s["nozzle_temperature_range_high"], 999)
+    // Layer 1 runs on the filament the start G-code loads, which isn't always filament 1.
+    let f = startFilament(pre)
+    let ftype = item(s["filament_type"], f)
+    let wantNoz = num(s["nozzle_temperature_initial_layer"], 0, at: f)
+    let lo = num(s["nozzle_temperature_range_low"], 0, at: f), hi = num(s["nozzle_temperature_range_high"], 999, at: f)
     let plate = first(s["curr_bed_type"])
-    let wantBed = plateKeys[plate].map { num(s[$0], -1) }
+    let wantBed = plateKeys[plate].map { num(s[$0], -1, at: f) }
 
     var info = CheckInfo()
-    info.filament = ftype; info.profile = first(s["filament_settings_id"]); info.plate = plate
+    info.filament = ftype; info.profile = item(s["filament_settings_id"], f); info.plate = plate
     info.nozzleFirstLayer = noz.last; info.bedFirstLayer = bed.last
     info.nozzleDiameter = first(s["nozzle_diameter"]); info.layerHeight = first(s["layer_height"])
     info.layers = layerCount; info.time = time ?? "?"; info.grams = grams ?? "?"

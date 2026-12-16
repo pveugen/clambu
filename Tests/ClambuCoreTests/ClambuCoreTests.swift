@@ -55,6 +55,75 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(problems, [])
         XCTAssertEqual(info.filament, "PLA")
     }
+
+    /// Two filaments with different settings; the start G-code loads `start` (0-based) before layer 1.
+    func twoFilaments(start: Int?, nozzle: Int, bed: Int, load: String? = nil) -> String {
+        """
+        ; printer_model = Bambu Lab A1 mini
+        ; machine_start_gcode = ;===== machine: A1 mini =====\\nG28
+        ; filament_type = PLA;PETG
+        ; filament_settings_id = "Bambu PLA Basic @BBL A1M";"Bambu PETG HF @BBL A1M"
+        ; nozzle_temperature_initial_layer = 220,250
+        ; nozzle_temperature_range_low = 190,230
+        ; nozzle_temperature_range_high = 240,270
+        ; curr_bed_type = Textured PEI Plate
+        ; textured_plate_temp_initial_layer = 65,70
+        ; nozzle_diameter = 0.4
+        ;===== machine: A1 mini =====
+        M140 S\(bed)
+        \(load ?? start.map { "M620 S\($0)A   ; switch material if AMS exist\n    T\($0)\nM621 S\($0)A" } ?? "G28")
+        M104 S\(nozzle)
+        T1000
+        ; CHANGE_LAYER
+        G1 X0
+        """
+    }
+
+    func testChecksTheFilamentLayerOneStartsWith() {
+        let (info, problems) = checkGCode(twoFilaments(start: 1, nozzle: 250, bed: 70))
+        XCTAssertEqual(problems, [])
+        XCTAssertEqual(info.filament, "PETG")
+        XCTAssertEqual(info.profile, "Bambu PETG HF @BBL A1M")
+    }
+
+    func testWrongTempForTheStartFilamentFails() {
+        let problems = checkGCode(twoFilaments(start: 1, nozzle: 220, bed: 65)).1
+        XCTAssertTrue(problems.contains { $0.contains("PETG profile wants 250") })
+        XCTAssertTrue(problems.contains { $0.contains("outside PETG's safe range 230-270") })
+        XCTAssertTrue(problems.contains { $0.contains("with PETG wants 70") })
+    }
+
+    func testFilamentOneWithoutAToolChange() {
+        let (info, problems) = checkGCode(twoFilaments(start: nil, nozzle: 220, bed: 65))
+        XCTAssertEqual(problems, [])
+        XCTAssertEqual(info.filament, "PLA")
+        XCTAssertEqual(checkGCode(twoFilaments(start: 0, nozzle: 220, bed: 65)).1, [])
+    }
+
+    func testToolChangeAloneSetsTheStartFilament() {
+        XCTAssertEqual(checkGCode(twoFilaments(start: nil, nozzle: 250, bed: 70, load: "    T1 ; load PETG")).1, [])
+        XCTAssertEqual(checkGCode(twoFilaments(start: nil, nozzle: 220, bed: 65, load: "T-1")).1, [])
+    }
+
+    func testListItems() {
+        XCTAssertEqual(item("PLA;PETG", 1), "PETG")
+        XCTAssertEqual(item("220,250", 1), "250")
+        XCTAssertEqual(item("\"A, one\";\"B\"", 0), "A, one")
+        XCTAssertEqual(item("\"Bambu PLA Basic @BBL A1M\"", 2), "Bambu PLA Basic @BBL A1M")
+        XCTAssertEqual(item("\"Custom PLA, red\"", 0), "Custom PLA, red")
+        XCTAssertEqual(item("\"Custom PLA, red\"", 1), "Custom PLA, red")
+        XCTAssertEqual(item("220,250", 3), "")
+        XCTAssertEqual(item("220,250", -1), "")
+        XCTAssertEqual(item(nil, 0), "")
+    }
+
+    func testStartFilament() {
+        XCTAssertEqual(startFilament(["M620 S3A", "T3", "M621 S3A", "T1000"]), 3)
+        XCTAssertEqual(startFilament(["M620 S255A", "G28"]), 0)
+        XCTAssertEqual(startFilament(["M620.1 E F523 T240", "M620 M6"]), 0)
+        XCTAssertEqual(startFilament(["T2", "T-1"]), 2)
+        XCTAssertEqual(startFilament([]), 0)
+    }
 }
 
 final class BaseTests: XCTestCase {
