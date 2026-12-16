@@ -160,6 +160,21 @@ public struct Report {
         return out
     }
 
+    /// Every AMS tray with its type and colour (tray_color is RRGGBBAA), for multicolour mapping.
+    public var trays: [AMSTray] {
+        var out: [AMSTray] = []
+        let units = ((raw["ams"] as? [String: Any])?["ams"] as? [[String: Any]]) ?? []
+        for unit in units {
+            let unitId = Int(unit["id"] as? String ?? "0") ?? 0
+            for tray in unit["tray"] as? [[String: Any]] ?? [] {
+                let id = Int(tray["id"] as? String ?? "") ?? 0
+                out.append(AMSTray(slot: unitId * 4 + id + 1, type: tray["tray_type"] as? String ?? "",
+                                   colour: tray["tray_color"] as? String ?? ""))
+            }
+        }
+        return out.sorted { $0.slot < $1.slot }
+    }
+
     public func spool(slot: Int?) -> String {
         let key = slot.map { "AMS slot \($0)" } ?? "external"
         return spools.first { $0.0 == key }?.1 ?? ""
